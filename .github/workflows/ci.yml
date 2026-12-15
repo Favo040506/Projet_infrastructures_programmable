@@ -40,7 +40,29 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Test temporaire (à supprimer)
+      - name: Terraform fmt
+        id: fmt
+        continue-on-error: true
+        run: terraform fmt -check -diff -recursive "${{ github.workspace }}/terraform"
+
+      - name: Terraform init
+        id: init
+        continue-on-error: true
+        run: terraform init -input=false
+
+      - name: Terraform validate
+        id: validate
+        continue-on-error: true
+        run: terraform validate
+
+      - name: Vérification finale
+        if: always()
         run: |
-          terraform version
-          aws s3 ls s3://heh-tfstate-dev-flavio-heh/
+          echo "fmt: ${{ steps.fmt.outcome }}"
+          echo "init: ${{ steps.init.outcome }}"
+          echo "validate: ${{ steps.validate.outcome }}"
+          if [ "${{ steps.fmt.outcome }}" != "success" ] || \
+             [ "${{ steps.init.outcome }}" != "success" ] || \
+             [ "${{ steps.validate.outcome }}" != "success" ]; then
+            exit 1
+          fi
