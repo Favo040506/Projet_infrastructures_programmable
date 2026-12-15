@@ -55,14 +55,41 @@ jobs:
         continue-on-error: true
         run: terraform validate
 
+      - name: Terraform plan
+        id: plan
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform plan -no-color -input=false 2>&1 | tee plan.txt
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Checkov
+        id: checkov
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          checkov -d . --framework terraform --compact --quiet 2>&1 | tee checkov.txt
+
       - name: Vérification finale
         if: always()
         run: |
           echo "fmt: ${{ steps.fmt.outcome }}"
           echo "init: ${{ steps.init.outcome }}"
           echo "validate: ${{ steps.validate.outcome }}"
+          echo "plan: ${{ steps.plan.outcome }}"
+          echo "checkov: ${{ steps.checkov.outcome }}"
           if [ "${{ steps.fmt.outcome }}" != "success" ] || \
              [ "${{ steps.init.outcome }}" != "success" ] || \
-             [ "${{ steps.validate.outcome }}" != "success" ]; then
+             [ "${{ steps.validate.outcome }}" != "success" ] || \
+             [ "${{ steps.plan.outcome }}" != "success" ] || \
+             [ "${{ steps.checkov.outcome }}" != "success" ]; then
             exit 1
           fi
+    
