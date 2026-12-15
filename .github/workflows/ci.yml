@@ -76,6 +76,18 @@ jobs:
         run: |
           set -o pipefail
           checkov -d . --framework terraform --compact --quiet 2>&1 | tee checkov.txt
+    
+      - name: Setup Infracost
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Infracost
+        id: infracost
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          infracost breakdown --path . --format table --no-color 2>&1 | tee infracost.txt
 
       - name: Vérification finale
         if: always()
