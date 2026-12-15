@@ -6,7 +6,7 @@ locals {
 resource "aws_vpc" "this" {
   #checkov:skip=CKV2_AWS_11:Logs de flux non activés en dev (coût et rôle IAM restreint dans le Learner Lab)
   cidr_block           = var.vpc_cidr
-  enable_dns_hostnames       = true
+  enable_dns_hostnames = true
   tags                 = { Name = local.name }
 }
 
