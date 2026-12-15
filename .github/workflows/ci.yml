@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  AWS_REGION: us-east-1
+  TF_VERSION: "1.17.3"
+
+jobs:
+  terraform:
+    name: Terraform (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [network, application]
+    defaults:
+      run:
+        working-directory: terraform/environments/dev/${{ matrix.component }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform fmt
+        id: fmt
+        continue-on-error: true
+        run: terraform fmt -check -diff -recursive "${{ github.workspace }}/terraform"
+
+      - name: Terraform init
+        id: init
+        continue-on-error: true
+        run: terraform init -input=false
+
+      - name: Terraform validate
+        id: validate
+        continue-on-error: true
+        run: terraform validate
+
+      - name: Terraform plan
+        id: plan
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform plan -no-color -input=false 2>&1 | tee plan.txt
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Checkov
+        id: checkov
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          checkov -d . --framework terraform --compact --quiet 2>&1 | tee checkov.txt
+    
+      - name: Setup Infracost
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Infracost
+        id: infracost
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          infracost breakdown --path . --format table --no-color 2>&1 | tee infracost.txt
+
+      - name: Commentaire de la Pull Request
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          COMPONENT: ${{ matrix.component }}
+          FMT: ${{ steps.fmt.outcome }}
+          INIT: ${{ steps.init.outcome }}
+          VALIDATE: ${{ steps.validate.outcome }}
+          PLAN: ${{ steps.plan.outcome }}
+          CHECKOV: ${{ steps.checkov.outcome }}
+          INFRACOST: ${{ steps.infracost.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const e = process.env;
+            const dir = `terraform/environments/dev/${e.COMPONENT}`;
+            const fence = '`'.repeat(3);
+            const code = (s) => '`' + s + '`';
+            const marker = `<!-- ci-terraform-${e.COMPONENT} -->`;
+
+            const clean = (s) => s
+              .replace(/\x1b\[[0-9;]*m/g, '')
+              .replace(/\b\d{12}\b/g, 'XXXX');
+            const cut = (s, n) => s.length > n ? s.slice(0, n) + '\n... (tronqué)' : s;
+            const read = (name, n) => {
+              try {
+                return cut(clean(fs.readFileSync(`${dir}/${name}`, 'utf8')), n);
+              } catch (err) {
+                return '(aucune sortie disponible)';
+              }
+            };
+            const icon = (o) => o === 'success' ? '✅' : (o === 'skipped' ? '⏭️' : '❌');
+            const line = (label, o) => `${label} ${icon(o)} ${code(o)}`;
+
+            const parts = [
+              marker,
+              `### Résultats CI pour : ${code(dir)}`,
+              '',
+              line('Terraform Format and Style', e.FMT),
+              '',
+              line('Terraform Initialization', e.INIT),
+              '',
+              line('Terraform Validation', e.VALIDATE),
+              '',
+              line('Checkov security scan', e.CHECKOV),
+              '',
+            ];
+
+            if (e.CHECKOV === 'success') {
+              parts.push('Aucune règle Checkov en échec.', '');
+            } else {
+              parts.push('Règles Checkov en échec :', '', fence, read('checkov.txt', 15000), fence, '');
+            }
+
+            parts.push(
+              line('Terraform Plan', e.PLAN),
+              '',
+              '<details><summary>Afficher le plan</summary>',
+              '',
+              fence,
+              read('plan.txt', 30000),
+              fence,
+              '',
+              '</details>',
+              '',
+              line('Estimation des coûts (Infracost)', e.INFRACOST),
+              '',
+              '<details><summary>Afficher l\'estimation</summary>',
+              '',
+              fence,
+              read('infracost.txt', 8000),
+              fence,
+              '',
+              '</details>'
+            );
+            const body = parts.join('\n');
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Vérification finale
+        if: always()
+        run: |
+          echo "fmt: ${{ steps.fmt.outcome }}"
+          echo "init: ${{ steps.init.outcome }}"
+          echo "validate: ${{ steps.validate.outcome }}"
+          echo "plan: ${{ steps.plan.outcome }}"
+          echo "checkov: ${{ steps.checkov.outcome }}"
+          if [ "${{ steps.fmt.outcome }}" != "success" ] || \
+             [ "${{ steps.init.outcome }}" != "success" ] || \
+             [ "${{ steps.validate.outcome }}" != "success" ] || \
+             [ "${{ steps.plan.outcome }}" != "success" ] || \
+             [ "${{ steps.checkov.outcome }}" != "success" ]; then
+            exit 1
+          fi
+
+  alls-green:
+    name: CI global
+    if: always()
+    needs: [terraform]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Vérifier le résultat de tous les jobs
+        uses: re-actors/alls-green@release/v1
+        with:
+            jobs: ${{ toJSON(needs) }}
