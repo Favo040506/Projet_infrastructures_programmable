@@ -191,4 +191,14 @@ jobs:
              [ "${{ steps.checkov.outcome }}" != "success" ]; then
             exit 1
           fi
-    
+
+  alls-green:
+    name: CI global
+    if: always()
+    needs: [terraform]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Vérifier le résultat de tous les jobs
+        uses: re-actors/alls-green@release/v1
+        with:
+            jobs: ${{ toJSON(needs) }}
