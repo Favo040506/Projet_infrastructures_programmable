@@ -2,7 +2,7 @@
 
 Déploiement d'une infrastructure AWS avec Terraform, puis automatisation avec GitHub Actions.
 
-> **État au 14/12/2026** : fiche 1 terminée, fiche 2 en cours (réseau `dev` déployé et testé, module `application` écrit mais pas encore testé). Présentation prévue le 08/01/2027.
+> **État au 15/12/2026** : fiches 1 et 2 terminées, fiche 3 (CI) réalisée sur la branche `feature/ci`. Présentation prévue le 08/01/2027..
 
 ## 1. Objectif
 
@@ -67,6 +67,9 @@ Sous-réseaux de `dev` :
 ├── docs/
 │   └── journal_ia.md             # journal d'usage de l'IA
 └── README.md
+├── .github/
+│   └── workflows/
+│       └── ci.yml                # workflow CI (Pull Requests)
 ```
 
 Chaque environnement est séparé en deux **composants** (`network`, `application`), chacun avec son propre fichier d'état. `application` lit les sorties de `network` avec `terraform_remote_state`.
@@ -151,6 +154,7 @@ terraform destroy
 - **`.tfvars` versionnés** : ils ne contiennent que des valeurs de configuration (CIDR, type d'instance), jamais de secrets. L'exclusion par défaut du `.gitignore` a donc été retirée.
 - **`*.tpl text eol=lf`** dans `.gitattributes` : évite que le script `user_data` soit enregistré avec des fins de ligne Windows (CRLF), qui feraient échouer l'exécution sur Linux.
 - **EC2 durcie** : IMDSv2 obligatoire (`http_tokens = "required"`), disque racine chiffré, aucun accès SSH. L'instance est dans un sous-réseau public avec IP publique uniquement pour pouvoir tester la page en HTTP.
+- **Corrections issues de Checkov** : sous-réseaux publics sans IP publique automatique (`map_public_ip_on_launch = false`, l'EC2 demande elle-même son IP), security group par défaut du VPC vidé de ses règles (`aws_default_security_group`), description sur chaque règle du security group, `ebs_optimized = true` sur l'EC2.
 
 ## 9. Coûts
 
@@ -164,5 +168,82 @@ Budget du Learner Lab : 50 $ au total.
 ## 10. Documentation et suivi
 
 - Journal d'usage de l'IA : [`docs/journal_ia.md`](docs/journal_ia.md)
+
+## 11. Intégration continue (GitHub Actions)
+
+Le workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) contrôle la qualité, la sécurité et le coût du code Terraform à chaque Pull Request vers `main`. Il ne déploie rien (le déploiement est l'objet de la fiche 4). Les chemins des composants sont écrits dans le workflow, qui est donc « statique » et ne cible que `dev` pour l'instant.
+
+### Authentification et secrets
+
+L'authentification OIDC n'est pas possible avec AWS Academy : le workflow utilise les identifiants temporaires du Learner Lab, stockés dans les secrets GitHub du dépôt.
+
+| Secret | Rôle |
+|---|---|
+| `AWS_ACCESS_KEY_ID` | Identifiant du Learner Lab |
+| `AWS_SECRET_ACCESS_KEY` | Clé secrète du Learner Lab |
+| `AWS_SESSION_TOKEN` | Jeton de session du Learner Lab |
+| `INFRACOST_API_KEY` | Clé d'API Infracost |
+
+- Ces valeurs ne sont jamais écrites dans le code, le workflow ou un `.tfvars`.
+- Les identifiants AWS expirent à la fin de chaque session : avant chaque exécution, faire Start Lab (pas Reset), puis remettre à jour les 3 secrets AWS. Sinon, `init` et `plan` échouent avec une erreur 403.
+- Après la mise à jour des secrets, les jobs se relancent avec Actions, Re-run all jobs, sans nouveau commit.
+
+### Fonctionnement
+
+Le workflow se déclenche à l'ouverture ou à la mise à jour d'une Pull Request vers `main`. Ses permissions se limitent à `contents: read` et `pull-requests: write`. Un job par composant (`network`, `application`) est lancé avec une matrice, sans `fail-fast`, pour obtenir le résultat des deux.
+
+| Ordre | Étape | Rôle |
+|---|---|---|
+| 1 | Checkout | Récupère le code |
+| 2 | Configure AWS credentials | Charge les secrets AWS |
+| 3 | Setup Terraform | Installe la version 1.17.3 |
+| 4 | `terraform fmt -check` | Vérifie le formatage de tout le dossier `terraform/` |
+| 5 | `terraform init` | Initialise le backend S3 et les providers |
+| 6 | `terraform validate` | Vérifie la syntaxe et la cohérence |
+| 7 | `terraform plan` | Calcule les changements, sans rien appliquer |
+| 8 | Checkov | Analyse statique de sécurité |
+| 9 | Infracost | Estime le coût mensuel |
+| 10 | Commentaire de PR | Publie les résultats avec `actions/github-script` |
+| 11 | Vérification finale | Fait échouer le job si une étape de contrôle a échoué |
+
+Chaque étape de contrôle a un `id` et `continue-on-error: true`, ce qui permet au commentaire de lire son résultat et de s'exécuter même après un échec. La vérification finale rend ensuite le job rouge si `fmt`, `init`, `validate`, `plan` ou Checkov a échoué. Infracost n'en fait pas partie : c'est une information, pas un contrôle.
+
+### Commentaire de Pull Request
+
+Un commentaire par composant, mis à jour à chaque push grâce à un marqueur HTML invisible. Il contient le titre (chemin du composant), le statut de chaque étape, les règles Checkov en échec, le plan et l'estimation des coûts dans des sections repliables. Les nombres de 12 chiffres (numéros de compte AWS) sont remplacés par `XXXX` avant publication.
+
+### Job de synthèse `CI global`
+
+Le job `CI global` (`re-actors/alls-green`) dépend de tous les autres jobs et s'exécute toujours (`always()`) : sans cela, un job précédent en échec le ferait ignorer, et GitHub le considérerait comme réussi pour la protection de branche. C'est le seul statut à exiger dans la protection de `main` (fiche 4).
+
+### Exceptions Checkov
+
+| Contrôle | Ressource | Justification |
+|---|---|---|
+| CKV2_AWS_11 | VPC (`modules/network`) | Pas de logs de flux en dev : coût et création de rôles IAM restreinte dans le Learner Lab |
+| CKV_AWS_260 | Règle HTTP (`modules/application`) | Port 80 ouvert à Internet : exigence du projet (Nginx public, pas de SSH) |
+| CKV_AWS_88 | EC2 | Instance joignable depuis Internet : exigence du projet |
+| CKV_AWS_126 | EC2 | Monitoring détaillé payant, budget limité à 50 $ |
+| CKV2_AWS_41 | EC2 | Nginx n'appelle aucun service AWS, aucun rôle IAM nécessaire |
+
+Les exceptions sont écrites dans le code (commentaires `#checkov:skip=...` avec la raison).
+
+### Estimation des coûts (Infracost)
+
+Estimations mensuelles pour une infrastructure allumée 730 h (l'usage de données n'est pas estimé) :
+
+| Composant | Coût mensuel | Détail |
+|---|---|---|
+| `network` | 32,85 $ | NAT Gateway en continu |
+| `application` | 8,39 $ | EC2 t3.micro (7,59 $) et disque gp2 de 8 Go (0,80 $) |
+
+L'application GitHub d'Infracost n'est pas utilisée : l'estimation vient uniquement de l'étape Infracost du workflow.
+
+### Tests en situation d'échec
+
+- Description supprimée sur une règle du security group : Checkov en échec sur `application`, commentaire mis à jour avec la règle, `application` et `CI global` rouges, `network` vert.
+- Mauvais formatage dans un module : `fmt` en échec, les autres étapes poursuivies, commentaire publié, `CI global` rouge.
+
+Dans les deux cas, le retour arrière par `git revert` a ramené les trois checks au vert.
 
 
