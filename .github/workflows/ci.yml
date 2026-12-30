@@ -193,7 +193,7 @@ jobs:
           fi
 
   alls-green:
-    name: CI global
+    name: check
     if: always()
     needs: [terraform]
     runs-on: ubuntu-latest
