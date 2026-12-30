@@ -24,7 +24,7 @@ jobs:
       contents: read
       issues: write          # requis par manual-approval pour créer l'issue
     env:
-      DEPLOY_ENV: dev        # TEST : mettre 'dev' pour forcer, rétablir après
+      DEPLOY_ENV: dev        
     concurrency:
       group: deploy-dev
       cancel-in-progress: false
@@ -145,7 +145,7 @@ jobs:
           retention-days: 7
 
       - name: Approbation manuelle (prod uniquement)
-        if: env.DEPLOY_ENV == 'dev'   # TEST : remplacer temporairement par 'dev'
+        if: env.DEPLOY_ENV == 'prod'  
         uses: trstringer/manual-approval@v1
         timeout-minutes: 10
         with:
