@@ -1,0 +1,171 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'terraform/environments/dev/**'
+      - 'terraform/modules/**'
+      - '.github/workflows/deploy.yml'
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  TF_VERSION: "1.17.3"
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  dev-network:
+    name: Deploy dev / network
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write          # requis par manual-approval pour créer l'issue
+    env:
+      DEPLOY_ENV: dev        # TEST : mettre 'dev' pour forcer, rétablir après
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: terraform/environments/dev/network
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform init
+        run: terraform init -input=false
+
+      - name: Terraform plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Plan lisible dans le résumé
+        run: |
+          terraform show -no-color tfplan | sed -E 's/\b[0-9]{12}\b/XXXX/g' > plan.txt
+          {
+            echo '### Plan dev / network'
+            echo "Commit : ${{ github.sha }}"
+            echo "Run : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```'
+            cat plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conserver le plan (artefact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-dev-network-${{ github.sha }}
+          path: terraform/environments/dev/network/tfplan
+          retention-days: 7
+
+      # Étape 2 : approbation manuelle (prod uniquement) à insérer ici
+
+      - name: Terraform apply (à partir du plan enregistré)
+        run: terraform apply -input=false tfplan
+
+      - name: Outputs dans le résumé
+        run: |
+          {
+            echo '### Outputs dev / network'
+            echo '```'
+            terraform output
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  dev-application:
+    name: Deploy dev / application
+    needs: dev-network
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      DEPLOY_ENV: dev
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: terraform/environments/dev/application
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform init
+        run: terraform init -input=false
+
+      - name: Terraform plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Plan lisible dans le résumé
+        run: |
+          terraform show -no-color tfplan | sed -E 's/\b[0-9]{12}\b/XXXX/g' > plan.txt
+          {
+            echo '### Plan dev / application'
+            echo "Commit : ${{ github.sha }}"
+            echo "Run : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```'
+            cat plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conserver le plan (artefact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-dev-application-${{ github.sha }}
+          path: terraform/environments/dev/application/tfplan
+          retention-days: 7
+
+      - name: Approbation manuelle (prod uniquement)
+        if: env.DEPLOY_ENV == 'dev'   # TEST : remplacer temporairement par 'dev'
+        uses: trstringer/manual-approval@v1
+        timeout-minutes: 10
+        with:
+          secret: ${{ github.token }}
+          approvers: Favo040506
+          minimum-approvals: 1
+          issue-title: "Déploiement ${{ env.DEPLOY_ENV }} / application en attente"
+          issue-body: |
+            Commit : ${{ github.sha }}
+            Run et plan (artefact tfplan-dev-application) : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Répondre "approve" ou "deny".
+
+      - name: Terraform apply (à partir du plan enregistré)
+        run: terraform apply -input=false tfplan
+
+      - name: Outputs dans le résumé
+        run: |
+          {
+            echo '### Outputs dev / application'
+            echo '```'
+            terraform output
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
