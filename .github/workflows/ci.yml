@@ -14,15 +14,19 @@ env:
 
 jobs:
   terraform:
-    name: Terraform (${{ matrix.component }})
+    name: Terraform (${{ matrix.environment }} / ${{ matrix.component }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        environment: [dev, staging]
         component: [network, application]
+        exclude:
+          - environment: staging
+            component: application   # TEMPORAIRE : à retirer dans la 2e PR
     defaults:
       run:
-        working-directory: terraform/environments/dev/${{ matrix.component }}
+        working-directory: terraform/environments/${{ matrix.environment }}/${{ matrix.component }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -93,6 +97,7 @@ jobs:
         if: always()
         uses: actions/github-script@v7
         env:
+          ENVIRONMENT: ${{ matrix.environment }}
           COMPONENT: ${{ matrix.component }}
           FMT: ${{ steps.fmt.outcome }}
           INIT: ${{ steps.init.outcome }}
@@ -104,10 +109,10 @@ jobs:
           script: |
             const fs = require('fs');
             const e = process.env;
-            const dir = `terraform/environments/dev/${e.COMPONENT}`;
+            const dir = `terraform/environments/${e.ENVIRONMENT}/${e.COMPONENT}`;
             const fence = '`'.repeat(3);
             const code = (s) => '`' + s + '`';
-            const marker = `<!-- ci-terraform-${e.COMPONENT} -->`;
+            const marker = `<!-- ci-terraform-${e.ENVIRONMENT}-${e.COMPONENT} -->`;
 
             const clean = (s) => s
               .replace(/\x1b\[[0-9;]*m/g, '')
