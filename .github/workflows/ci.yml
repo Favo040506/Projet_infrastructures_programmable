@@ -21,9 +21,6 @@ jobs:
       matrix:
         environment: [dev, staging]
         component: [network, application]
-        exclude:
-          - environment: staging
-            component: application   # TEMPORAIRE : à retirer dans la 2e PR
     defaults:
       run:
         working-directory: terraform/environments/${{ matrix.environment }}/${{ matrix.component }}
